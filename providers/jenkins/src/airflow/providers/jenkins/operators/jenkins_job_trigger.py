@@ -152,38 +152,28 @@ class JenkinsJobTriggerOperator(BaseOperator):
         :param jenkins_server: The jenkins server to poll
         :return: The build_number corresponding to the triggered job
         """
-        location += "/api/json"
-        # TODO Use get_queue_info instead
-        # once it will be available in python-jenkins (v > 0.4.15)
-        self.log.info("Polling jenkins queue at the url %s", location)
+        queue_id = int(location.rstrip('/').split('/')[-1])  # extract queue ID from location URL
+        self.log.info("Polling Jenkins queue with queue ID %s", queue_id)
+
         for attempt in range(self.max_try_before_job_appears):
             if attempt:
                 time.sleep(self.sleep_time)
-
             try:
-                location_answer = jenkins_request_with_headers(
-                    jenkins_server, Request(method="POST", url=location)
-                )
-            # we don't want to fail the operator, this will continue to poll
-            # until max_try_before_job_appears reached
-            except (HTTPError, JenkinsException):
-                self.log.warning("polling failed, retrying", exc_info=True)
-            else:
-                if location_answer is not None:
-                    json_response = json.loads(location_answer["body"])
-                    if (
-                        "executable" in json_response
-                        and json_response["executable"] is not None
-                        and "number" in json_response["executable"]
-                    ):
-                        build_number = json_response["executable"]["number"]
-                        self.log.info("Job executed on Jenkins side with the build number %s", build_number)
-                        return build_number
-        else:
-            raise AirflowException(
-                f"The job hasn't been executed after polling the queue "
-                f"{self.max_try_before_job_appears} times"
-            )
+                queue_info = jenkins_server.get_queue_item(queue_id)
+            except JenkinsException:
+                self.log.warning("Polling failed, retrying", exc_info=True)
+                continue
+
+            if "executable" in queue_info and queue_info["executable"] is not None:
+                build_number = queue_info["executable"]["number"]
+                self.log.info("Job executed on Jenkins side with the build number %s", build_number)
+                return build_number
+
+        raise AirflowException(
+            f"The job hasn't been executed after polling the queue "
+            f"{self.max_try_before_job_appears} times"
+        )
+
 
     @cached_property
     def hook(self) -> JenkinsHook:
